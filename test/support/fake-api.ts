@@ -6,30 +6,36 @@
 // maskScope stands in for the Masking panel's scope over a mask's own bag. The
 // Slider reproduces the core Slider's reset, value field and commit points but
 // not its pointer drag or animation-frame coalescing (a mouse-up stands in for
-// the end of a drag).
+// the end of a drag). useDelayedFlag has no delay. Slider and Toggle carry their `title` on their own root,
+// and Row and Stack name their layout, as the core's flex row and column differ.
 
 import * as React from "react";
 import { create } from "zustand";
 import type {
+  ActiveIdState,
+  AppStore,
+  BadgeProps,
   ButtonProps,
   DevelopParams,
-  DevelopStoreState,
+  DevelopState,
+  FieldProps,
   FloatCaptureOptions,
   FloatFrame,
+  LoadingDotsProps,
+  NoticeOptions,
   PanelContribution,
   ParamScope,
   PipelineContribution,
-  PipelineStoreState,
   RowProps,
   SafelightAPI,
   SectionProps,
   SegmentedControlProps,
   SelectProps,
+  SettingsContribution,
   SliderProps,
   StackProps,
-  StoreApi,
   ToggleProps,
-  UiKit,
+  UITokens,
 } from "../../src/safelight";
 
 const e = React.createElement;
@@ -61,7 +67,8 @@ function same(a: unknown, b: unknown): boolean {
 
 /** The develop store with the masks' own bags by mask id: the core keeps each in its photo's params.masks, so a
  *  mask's edit is part of the photo's. */
-export interface FakeDevelopState extends DevelopStoreState {
+export interface FakeDevelopState
+  extends Pick<DevelopState, "photoId" | "params" | "paramBag" | "setParam" | "setDynParams" | "commitEdit"> {
   maskBags: Record<string, Record<string, unknown>>;
   /** Adds a mask that was there before any edit, as the masks the Masking panel opens are: part of the last
    *  step's look too. */
@@ -70,7 +77,21 @@ export interface FakeDevelopState extends DevelopStoreState {
 
 const lookOf = (s: FakeDevelopState) => ({ params: s.params, paramBag: s.paramBag, maskBags: s.maskBags });
 
-const ui: UiKit = {
+type FakeUi = Pick<SafelightAPI["ui"], "Button" | "Select" | "SegmentedControl" | "Toggle" | "Row" | "Stack" | "Section" | "Field" | "Badge" | "LoadingDots" | "useDelayedFlag" | "notify"> & {
+  tokens: Pick<UITokens, "surface0" | "surface2" | "border" | "textPrimary" | "textSecondary" | "textMuted" | "accent">;
+};
+
+/** The members of SafelightAPI this fake implements, typed against the real thing. */
+type FakeMembers = Pick<SafelightAPI, "version" | "extensionId" | "react" | "registerPipeline" | "registerPanel" | "registerSettings"> & {
+  settings: Pick<SafelightAPI["settings"], "get" | "set" | "onChange">;
+  components: Pick<SafelightAPI["components"], "Slider">;
+  ui: FakeUi;
+  stores: { useDevelopStore: AppStore<FakeDevelopState>; usePipelineStore: AppStore<ActiveIdState> };
+  develop: Pick<SafelightAPI["develop"], "useParamScope" | "captureFloatFrame">;
+  pipelines: Pick<SafelightAPI["pipelines"], "effectiveId" | "paramKeys">;
+};
+
+const ui: Omit<FakeUi, "notify"> = {
   Button: ({ variant: _v, size: _s, active, full: _f, children, ...rest }: ButtonProps) =>
     e("button", { type: "button", "aria-pressed": active, ...rest }, children),
   Select: ({ value, onChange, options, ariaLabel, placeholder, disabled, title }: SelectProps) =>
@@ -88,10 +109,10 @@ const ui: UiKit = {
         e("button", { key: o.value, type: "button", title: o.title, "aria-pressed": o.value === value, onClick: () => onChange(o.value) }, o.label),
       ),
     ),
-  Toggle: ({ checked, onChange, label, ariaLabel }: ToggleProps) =>
+  Toggle: ({ checked, onChange, label, ariaLabel, title }: ToggleProps) =>
     e(
       "label",
-      null,
+      { title },
       e("input", {
         type: "checkbox",
         checked,
@@ -100,10 +121,34 @@ const ui: UiKit = {
       }),
       label,
     ),
-  Row: ({ children }: RowProps) => e("div", null, children),
-  Stack: ({ children }: StackProps) => e("div", null, children),
-  Section: ({ title, right, children }: SectionProps) =>
-    e("section", { "aria-label": typeof title === "string" ? title : undefined }, e("h3", null, title), right, children),
+  Row: ({ children }: RowProps) => e("div", { "data-layout": "row" }, children),
+  Stack: ({ children }: StackProps) => e("div", { "data-layout": "stack" }, children),
+  // Held open or folded by `open` when given, as the core's is; the body unmounts while folded.
+  Section: function Section({ title, right, children, collapsible, defaultOpen = true, open: held, onOpenChange }: SectionProps) {
+    const [own, setOwn] = React.useState(defaultOpen);
+    const open = !collapsible || (held ?? own);
+    const header = collapsible
+      ? e(
+          "button",
+          {
+            type: "button",
+            "aria-expanded": open,
+            onClick: () => {
+              if (held === undefined) setOwn(!open);
+              onOpenChange?.(!open);
+            },
+          },
+          title,
+        )
+      : e("h3", null, title);
+    return e("section", { "aria-label": typeof title === "string" ? title : undefined }, header, right, open ? children : null);
+  },
+  Field: ({ label, title, children }: FieldProps) =>
+    e("div", { role: "group", title, "aria-label": typeof label === "string" ? label : undefined }, e("span", null, label), children),
+  Badge: ({ children }: BadgeProps) => e("span", null, children),
+  LoadingDots: ({ label }: LoadingDotsProps) => e("span", null, `${label ?? ""}...`),
+  // No delay, so a test sees the wait indicator as soon as the wait starts.
+  useDelayedFlag: (active: boolean) => active,
   tokens: {
     surface0: "var(--color-surface-0)",
     surface2: "var(--color-surface-2)",
@@ -123,13 +168,15 @@ const VALUE_KEYS = new Set(["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "
 // the span and the reset, a double-click resetting and committing, a key-up
 // committing after a value key, and a value field that passes a typed finite
 // number on past the span and commits when it loses focus.
-const Slider = ({ label, value, onChange, onCommit, min = -100, max = 100, step = 1, defaultValue = 0 }: SliderProps) =>
+const Slider = ({ label, value, onChange, onCommit, min = -100, max = 100, step = 1, defaultValue = 0, title, disabled }: SliderProps) =>
   e(
-    React.Fragment,
-    null,
+    "div",
+    { title },
+    e("span", null, label),
     e("input", {
       type: "range",
       "aria-label": label,
+      disabled,
       value,
       min,
       max,
@@ -147,6 +194,7 @@ const Slider = ({ label, value, onChange, onCommit, min = -100, max = 100, step 
     e("input", {
       type: "text",
       "aria-label": `${label} value`,
+      disabled,
       value: value > 0 ? `+${value}` : String(value),
       onChange: (ev: React.ChangeEvent<HTMLInputElement>) => {
         const raw = ev.target.value;
@@ -160,10 +208,17 @@ const Slider = ({ label, value, onChange, onCommit, min = -100, max = 100, step 
 
 export interface Rig {
   api: SafelightAPI;
-  develop: StoreApi<FakeDevelopState>;
+  develop: AppStore<FakeDevelopState>;
   /** The labels of the commits that recorded a step, oldest first. */
   commits: string[];
   captures: FloatCaptureOptions[];
+  /** What ui.notify was handed, a plain message as an info notice. */
+  notices: NoticeOptions[];
+  /** The notices not yet closed through their handles. */
+  liveNotices(): NoticeOptions[];
+  /** What captureFloatFrame resolves from now on. */
+  setFrame(frame: RigOptions["frame"]): void;
+  registeredSettings: SettingsContribution[];
   pipelines: PipelineContribution[];
   panels: PanelContribution[];
   settings: Map<string, unknown>;
@@ -175,8 +230,8 @@ export interface RigOptions {
   processVersion?: number;
   exposure?: number;
   /** What captureFloatFrame resolves, or a promise the test settles when the capture should land;
-   *  `"missing"` leaves the method off the API, and `"fails"` makes it reject. */
-  frame?: FloatFrame | null | Promise<FloatFrame | null> | "missing" | "fails";
+   *  `"fails"` makes it reject. */
+  frame?: FloatFrame | null | Promise<FloatFrame | null> | "fails";
   /** The Preferences default a photo without a pick follows, at the start. */
   defaultTransform?: string;
 }
@@ -184,6 +239,10 @@ export interface RigOptions {
 export function fakeApi(o: RigOptions = {}): Rig {
   const commits: string[] = [];
   const captures: FloatCaptureOptions[] = [];
+  const notices: NoticeOptions[] = [];
+  const closed = new Set<NoticeOptions>();
+  const registeredSettings: SettingsContribution[] = [];
+  const settingsListeners = new Set<(key: string, value: unknown) => void>();
   const pipelines: PipelineContribution[] = [];
   const panels: PanelContribution[] = [];
   const settings = new Map<string, unknown>();
@@ -198,7 +257,7 @@ export function fakeApi(o: RigOptions = {}): Rig {
     params,
     paramBag: o.bag ?? {},
     maskBags: {},
-    setParam: (_key, value) => set((s) => ({ params: { ...s.params, displayTransform: value } as DevelopParams })),
+    setParam: (key, value) => set((s) => ({ params: { ...s.params, [key]: value } })),
     setDynParams: (patch) => set((s) => ({ paramBag: { ...s.paramBag, ...patch } })),
     addMask: (id, bag) => {
       set((s) => ({ maskBags: { ...s.maskBags, [id]: bag } }));
@@ -213,7 +272,7 @@ export function fakeApi(o: RigOptions = {}): Rig {
   }));
   // The look of the last step: the photo opens on one, as the core seeds its history with it.
   let committed = lookOf(develop.getState());
-  const usePipelineStore = create<PipelineStoreState>()(() => ({ activeId: o.defaultTransform ?? BUILT_IN_TRANSFORM }));
+  const usePipelineStore = create<ActiveIdState>()(() => ({ activeId: o.defaultTransform ?? BUILT_IN_TRANSFORM }));
   const registered = (id: string): boolean => id === BUILT_IN_TRANSFORM || pipelines.some((c) => c.id === id);
   const makeScope = (): ParamScope => ({
     maskId: null,
@@ -222,19 +281,34 @@ export function fakeApi(o: RigOptions = {}): Rig {
     setParams: (patch) => develop.getState().setDynParams(patch),
     commit: (label) => void develop.getState().commitEdit(label),
   });
-  const frame = o.frame;
-  const api: SafelightAPI = {
+  let frame = o.frame;
+  const members: FakeMembers = {
     version: 1,
     extensionId: "colorimetric-film",
     react: React,
     registerPipeline: (c) => void pipelines.push(c),
     registerPanel: (c) => void panels.push(c),
+    registerSettings: (c) => void registeredSettings.push(c),
     settings: {
       get: <T,>(key: string, fallback: T): T => (settings.has(key) ? (settings.get(key) as T) : fallback),
-      set: (key, value) => void settings.set(key, value),
+      set: (key, value) => {
+        settings.set(key, value);
+        for (const l of settingsListeners) l(key, value);
+      },
+      onChange: (cb) => {
+        settingsListeners.add(cb);
+        return () => void settingsListeners.delete(cb);
+      },
     },
     components: { Slider },
-    ui,
+    ui: {
+      ...ui,
+      notify: (notice) => {
+        const shown: NoticeOptions = typeof notice === "string" ? { message: notice, tone: "info" } : notice;
+        notices.push(shown);
+        return { update: () => {}, close: () => void closed.add(shown) };
+      },
+    },
     stores: { useDevelopStore: develop, usePipelineStore },
     develop: {
       // Subscribed to the bag and renewed with it, as the core's scope is, so a write re-renders the component;
@@ -245,15 +319,11 @@ export function fakeApi(o: RigOptions = {}): Rig {
         const photo = React.useMemo(makeScope, [bag]);
         return mask ?? photo;
       },
-      ...(frame === "missing"
-        ? {}
-        : {
-            captureFloatFrame: async (_params: DevelopParams, opts?: FloatCaptureOptions) => {
-              captures.push(opts ?? {});
-              if (frame === "fails") throw new Error("the capture failed");
-              return frame ?? null;
-            },
-          }),
+      captureFloatFrame: async (_params, opts) => {
+        captures.push(opts ?? {});
+        if (frame === "fails") throw new Error("the capture failed");
+        return frame ?? null;
+      },
     },
     pipelines: {
       // The pick while it is registered, else the default while it is, else the built-in.
@@ -266,7 +336,23 @@ export function fakeApi(o: RigOptions = {}): Rig {
       paramKeys: (id) => (pipelines.find((c) => c.id === id)?.params ?? []).map((u) => `${id}.${u.key}`),
     },
   };
-  return { api, develop, commits, captures, pipelines, panels, settings };
+  // The extension reaches only the members above; the rest of the API stays out of the fake.
+  const api = members as unknown as SafelightAPI;
+  return {
+    api,
+    develop,
+    commits,
+    captures,
+    notices,
+    liveNotices: () => notices.filter((n) => !closed.has(n)),
+    setFrame: (next) => {
+      frame = next;
+    },
+    registeredSettings,
+    pipelines,
+    panels,
+    settings,
+  };
 }
 
 /** The Masking panel's scope over one mask's bag (src/modules/develop/mask-scope.tsx):

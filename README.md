@@ -2,7 +2,7 @@
 
 A Safelight extension that adds **3D Colorimetric Film**, a display transform
 (tone mapper) with all of its sliders, and a panel in Develop to edit it. It
-needs Safelight 3.2.8 or later.
+needs Safelight 3.2.9 or later.
 
 It works in CIE XYZ. Luminance goes through a single-stage tone scale (the
 ACES 2.0 one, set by a peak luminance), then a contrast curve around a pivot
@@ -20,16 +20,41 @@ while the open photo uses it, and a button to switch to it otherwise.
 
 - **Curve:** scene exposure from −6 to +4 EV against display output: the tone
   scale alone (faint), with the contrast curve, and with the mid-tones
-  (solid), with mid-grey and the pivot's level marked.
-- **Tone:** Auto adjust (Contrasty, Neutral or Soft), Input exposure, Peak
-  luminance, Contrast, Contrast pivot, Shoulder power, Toe power, Mid-tones.
+  (solid), with mid-grey, −3 EV and +2 EV marked on the curve and the
+  pivot's level.
+- **Tone:** the Contrast rendering (Contrasty, Neutral or Soft) with the
+  Auto adjust button beside it, Input exposure, Peak luminance, Contrast,
+  Contrast pivot, Shoulder power, Toe power, Mid-tones.
 - **Colour:** Colour look (ten looks and Monochrome) with its opacity,
-  Vibrance, Chromatic boost, chroma contrast on the CIE X and Z axes (locked
-  together with a balance, or each with its own pivot), and Abney rotation.
-  In the monochrome look the X and Z sliders become warm and cool colour
-  filters, with a green filter beside them.
-- **Advanced:** Highlight roll-off, Detail recovery and the roll-off's threshold, Gamut knee and
-  steepness, and the Display target whose primaries colours are pulled into.
+  Vibrance, Chromatic boost, chroma contrast on the CIE X and Z axes, and
+  Abney rotation. While the **Lock X and Z** toggle is on, one Chroma contrast
+  drives both axes and the X/Z balance splits the strength between them: the
+  favoured axis keeps the whole strength, the other is reduced in proportion,
+  and the Chroma contrast slider shows that whole strength whichever way the
+  balance leans. The balance waits until there is a chroma contrast to split;
+  taken to 0 and raised again, the strength splits as before, and undo and
+  redo bring back the balance of the step they land on. With the lock off,
+  each axis has its own contrast and pivot. The pivots are hidden while
+  locked, as in the original: they keep what was set with the lock off, and
+  a change made while locked puts the Z pivot on the X pivot. **Reset chroma
+  contrast** puts both axes back to their defaults in one step, and the
+  balance back to symmetric. The
+  monochrome look hides Vibrance, Chromatic boost and Abney rotation: the X
+  and Z sliders become warm and cool colour filters, a Green filter takes
+  Abney rotation's place, and the reset becomes **Reset filters**.
+- **Advanced** (folded until opened): Highlight roll-off, Detail recovery,
+  the roll-off's threshold, Gamut knee, Gamut steepness, and the Display
+  target whose primaries colours are pulled into (with Rec. 2020 nothing is
+  pulled in).
+
+The sliders show short names that fit the panel's label column (Peak,
+Shoulder, Boost…); each one's tooltip and history step carry the full name.
+Preferences ▸ Extensions ▸ 3D Colorimetric Film ▸ Slider labels shows the
+full names instead, which may wrap onto two lines.
+
+Auto adjust's button shows that it is measuring until the measurement lands,
+and takes no second click meanwhile. A setting that ends where it started
+makes no history step.
 
 Auto adjust measures the scene the transform receives, over what the view
 shows, and sets exposure, peak luminance and the pivot from it, then contrast,
@@ -62,9 +87,14 @@ the same in all three renderings.
 - **Auto adjust measures the whole view.** The original can also anchor
   exposure on a grey point picked on the image; Safelight has no picker for
   extensions, so this uses the original's measurement without a pick.
+- **The locked chroma slider is the shared strength.** The original binds it
+  to the X axis, so with the balance favouring Z it shows the reduced X and
+  sets Z from it, clamping Z at the top of its range and moving the balance.
+  Here it is the strength the favoured axis keeps, the same in both
+  directions, as the balance describes.
 - **The crosshair adjustment** (hovering the image and scrolling to move the
   contrast sliders) is not ported.
-- **Chroma contrast is computed exactly.** The original normalises its
+- **Chroma contrast is computed exactly.** The original normalizes its
   chroma sigmoid by subtracting two nearly equal 32-bit floats. At a chroma
   contrast of 0% (the default) the sigmoid's gain is held at 0.0001, the
   difference keeps about two significant digits, and bright saturated pixels

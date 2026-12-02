@@ -180,7 +180,6 @@ export const SCENE_SPACE = { encoding: "linear", primaries: "rec2020" } as const
 /** The scene the display transform receives, over what the view shows, in
  *  linear Rec.2020 (upstream's working space). */
 export async function captureScene(host: SafelightAPI): Promise<FloatFrame | "unsupported" | "no frame"> {
-  if (!host.develop.captureFloatFrame) return "unsupported";
   const params = host.stores.useDevelopStore.getState().params;
   const frame = await host.develop.captureFloatFrame(params, { point: "scene", space: SCENE_SPACE });
   if (!frame) return "no frame";

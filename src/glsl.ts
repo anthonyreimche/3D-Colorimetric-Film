@@ -21,13 +21,16 @@
 // space is Rec.2020, so the pixel goes there and back around the module, as
 // darktable's input and output colour profiles take it.
 //
-// The uniform names are DERIVED_TYPES's keys. The host prefixes them and the
-// helper functions; the constants keep their names, so they carry TDCF_.
+// The uniform names are UNIFORM_TYPES's keys (derive.ts). The host prefixes
+// them and the helper functions; the constants keep their names, so they
+// carry TDCF_.
 
-import { columnMajor, type Mat3 } from "./colour/mat3";
+import { columnMajor, toMat3, type Mat3 } from "./colour/mat3";
 import { REC2020_TO_REC709, REC709_TO_REC2020 } from "./colour/profiles";
-import { INPUT_MATRIX, OUTPUT_MATRIX, SPECTRAL_BOUNDARY, WHITE_X, WHITE_Z } from "./context";
-import { GAMUT_REACH } from "./tables";
+import { INPUT_MATRIX, OUTPUT_MATRIX, SPECTRAL_BOUNDARY, SSTS_G, SSTS_T1, WHITE_X, WHITE_Z } from "./context";
+import { MODE_STRIDE } from "./derive";
+import { MONOCHROME } from "./params";
+import { COLOR_LOOKS, GAMUT_FWD, GAMUT_INV, GAMUT_REACH, LUMA } from "./tables";
 
 export function glslFloat(x: number): string {
   const s = x.toPrecision(10);
@@ -38,6 +41,13 @@ export const glslMat3 = (m: Mat3): string => `mat3(${columnMajor(m).map(glslFloa
 
 const glslArray = (name: string, values: readonly number[]): string =>
   `const float ${name}[${values.length}] = float[${values.length}](${values.map(glslFloat).join(", ")});`;
+
+const glslVec3 = (v: readonly number[]): string => `vec3(${v.map(glslFloat).join(", ")})`;
+
+const mat3Table = (name: string, table: readonly number[]): string => {
+  const mats = Array.from({ length: table.length / 9 }, (_, i) => glslMat3(toMat3(table.slice(i * 9, i * 9 + 9))));
+  return `const mat3 ${name}[${mats.length}] = mat3[${mats.length}](${mats.join(", ")});`;
+};
 
 const WSUM = WHITE_X + 1 + WHITE_Z;
 
@@ -50,8 +60,16 @@ const float TDCF_WHITE_Z = ${glslFloat(WHITE_Z)};
 const float TDCF_WCX = ${glslFloat(WHITE_X / WSUM)};
 const float TDCF_WCZ = ${glslFloat(WHITE_Z / WSUM)};
 const float TDCF_SHAPE_REF = 2.090563;
+const float TDCF_SSTS_G = ${glslFloat(SSTS_G)};
+const float TDCF_SSTS_T1 = ${glslFloat(SSTS_T1)};
+const int TDCF_MODE_STRIDE = ${MODE_STRIDE};
+const int TDCF_MONOCHROME = ${MONOCHROME};
 ${glslArray("TDCF_BOUNDARY", SPECTRAL_BOUNDARY)}
-${glslArray("TDCF_REACH", GAMUT_REACH)}`;
+${glslArray("TDCF_REACH", GAMUT_REACH)}
+const vec3 TDCF_LUMA[${LUMA.length}] = vec3[${LUMA.length}](${LUMA.map(glslVec3).join(", ")});
+${mat3Table("TDCF_GAMUT_FWD", GAMUT_FWD)}
+${mat3Table("TDCF_GAMUT_INV", GAMUT_INV)}
+${mat3Table("TDCF_LOOKS", COLOR_LOOKS)}`;
 
 // tdcfFinite: comparisons with NaN are false, and the bound excludes the infinities.
 // tdcfEncode: Safelight decodes a transform's output as the sRGB curve; the
@@ -61,6 +79,18 @@ export const HELPERS = `${CONSTANTS}
 bool tdcfFinite(float x) {
   return abs(x) <= 3.0e38;
 }
+int tdcfMode() {
+  return int(tdcfGamut.w + 0.5);
+}
+int tdcfTarget() {
+  return clamp(tdcfMode() % TDCF_MODE_STRIDE, 0, ${LUMA.length - 1});
+}
+int tdcfLook() {
+  return tdcfMode() / TDCF_MODE_STRIDE;
+}
+vec3 tdcfLumaCoeff() {
+  return TDCF_LUMA[tdcfTarget()];
+}
 vec3 tdcfEncode(vec3 x) {
   vec3 a = abs(x);
   vec3 e = mix(a * 12.92, 1.055 * pow(a, vec3(1.0 / 2.4)) - 0.055, greaterThanEqual(a, vec3(0.0031308)));
@@ -68,14 +98,14 @@ vec3 tdcfEncode(vec3 x) {
 }
 float tdcfSsts(float x) {
   if (!(x > 0.0)) return 0.0;
-  float f = tdcfSstsP.y * pow(x / (x + tdcfSstsP.x), tdcfSstsP.z);
-  return (f * f) / (f + tdcfSstsP.w) * 100.0;
+  float f = tdcfCurve.w * pow(x / (x + tdcfCurve.z), TDCF_SSTS_G);
+  return (f * f) / (f + TDCF_SSTS_T1) * 100.0;
 }
 float tdcfYTm(float yScene) {
   float y = tdcfSsts(yScene * tdcfTone.x) / 100.0;
   y = pow(max(y, 0.0), 1.0 / 2.4);
   y = min(y, 1.0);
-  if (tdcfCurve.z > 0.5) {
+  if (tdcfTone.y != 1.0 || tdcfCurve.x != 1.0 || tdcfCurve.y != 1.0) {
     float c = tdcfTone.y;
     float p = tdcfTone.z;
     if (y <= p) {
@@ -145,8 +175,8 @@ vec2 tdcfChromaContrast(vec2 xz, float yTm) {
   if (maxDist <= 0.0) return xz;
   float u01 = 0.5 * (clamp(dx / maxDist, -1.0, 1.0) + 1.0);
   float w01 = 0.5 * (clamp(dz / maxDist, -1.0, 1.0) + 1.0);
-  float rnu = tdcfNeutral(tdcfResponse(u01, tdcfChroma.x, tdcfChroma.y), u01, tdcfChromaN.x);
-  float rnw = tdcfNeutral(tdcfResponse(w01, tdcfChroma.z, tdcfChroma.w), w01, tdcfChromaN.y);
+  float rnu = tdcfNeutral(tdcfResponse(u01, tdcfChroma.x, tdcfChroma.y), u01, tdcfResponse(0.5, tdcfChroma.x, tdcfChroma.y));
+  float rnw = tdcfNeutral(tdcfResponse(w01, tdcfChroma.z, tdcfChroma.w), w01, tdcfResponse(0.5, tdcfChroma.z, tdcfChroma.w));
   float cx = TDCF_WCX + (2.0 * rnu - 1.0) * maxDist;
   float cz = TDCF_WCZ + (2.0 * rnw - 1.0) * maxDist;
   float yNew = 1.0 - cx - cz;
@@ -192,7 +222,7 @@ vec2 tdcfSpectralGamut(vec2 xz, float yTm) {
   return xz;
 }
 vec3 tdcfGamutCompress(vec3 rgb) {
-  float luma = dot(tdcfLuma, rgb);
+  float luma = dot(tdcfLumaCoeff(), rgb);
   float anchor = luma > 1.0e-4 ? luma : 1.0;
   float t = 0.0;
   for (int c = 0; c < 3; c++) {
@@ -209,11 +239,11 @@ vec3 tdcfGamutCompress(vec3 rgb) {
   return (1.0 - blend) * rgb + blend * anchor;
 }
 vec3 tdcfSaturate(vec3 rgb, float gain) {
-  float luma = dot(tdcfLuma, rgb);
+  float luma = dot(tdcfLumaCoeff(), rgb);
   return luma + gain * (rgb - luma);
 }
 float tdcfSatNorm(vec3 rgb) {
-  float luma = dot(tdcfLuma, rgb);
+  float luma = dot(tdcfLumaCoeff(), rgb);
   float maxc = max(rgb.r, max(rgb.g, rgb.b));
   float minc = min(rgb.r, min(rgb.g, rgb.b));
   float level = max(maxc, max(abs(minc), abs(luma)));
@@ -227,7 +257,7 @@ vec3 tdcfEval(vec3 rgbIn) {
   float zRatio = clamp(xyz.z / yAbs, -100.0, 100.0);
 
   float yTm = tdcfYTm(yAbs);
-  if (tdcfCurve.w > 0.5) yTm = pow(clamp(yTm, 0.0, 1.0), tdcfTone.w);
+  if (tdcfTone.w != 1.0) yTm = pow(clamp(yTm, 0.0, 1.0), tdcfTone.w);
 
   vec2 xz = vec2(xRatio, zRatio) * yTm;
   xz = tdcfChromaContrast(xz, yTm);
@@ -236,8 +266,8 @@ vec3 tdcfEval(vec3 rgbIn) {
   float yExposed = yAbs * tdcfTone.x;
   float w = tdcfDesat(yExposed, tdcfHl.x, tdcfHl.y);
 
-  if (tdcfLookMix.z > 0.5) {
-    float off = tdcfChromaN.z * (xz.x - TDCF_WHITE_X * yTm) + tdcfChromaN.w * (xz.y - TDCF_WHITE_Z * yTm);
+  if (tdcfLook() == TDCF_MONOCHROME) {
+    float off = tdcfLookMix.y * (xz.x - TDCF_WHITE_X * yTm) + tdcfLookMix.z * (xz.y - TDCF_WHITE_Z * yTm);
     float lim = 0.6 * yTm;
     float aOff = abs(off);
     if (aOff > lim) {
@@ -263,7 +293,7 @@ vec3 tdcfEval(vec3 rgbIn) {
     float ca = cos(angle);
     float sa = sin(angle);
     if (tdcfFinite(ca) && tdcfFinite(sa)) {
-      vec3 lc = tdcfLuma;
+      vec3 lc = tdcfLumaCoeff();
       float y = dot(lc, rgb);
       float u = rgb.r - y;
       float v = rgb.b - y;
@@ -327,7 +357,8 @@ vec3 tdcfEval(vec3 rgbIn) {
   }
 
   rgb = tdcfGamutCompress(rgb);
-  if (tdcfGamut.w > 0.5) rgb = tdcfGamutInv * max(tdcfGamutFwd * rgb, vec3(0.0));
+  int target = tdcfTarget();
+  if (target != 1) rgb = TDCF_GAMUT_INV[target] * max(TDCF_GAMUT_FWD[target] * rgb, vec3(0.0));
 
   return vec3(
     tdcfFinite(rgb.r) ? max(rgb.r, 0.0) : 0.0,
@@ -335,7 +366,7 @@ vec3 tdcfEval(vec3 rgbIn) {
     tdcfFinite(rgb.b) ? max(rgb.b, 0.0) : 0.0);
 }
 vec3 tdcfRecover(vec3 o, float lumOrig, float desatFactor) {
-  float lumTm = dot(tdcfLuma, o);
+  float lumTm = dot(tdcfLumaCoeff(), o);
   if (!(lumTm > 1.0e-6 && lumOrig > 1.0e-6)) return o;
   float base = max(slTransformPass.x * lumOrig + slTransformPass.y, 0.0);
   float detail = lumOrig - base;
@@ -357,7 +388,7 @@ vec3 tdcfProcess(vec3 c) {
     tdcfFinite(c.r) ? max(c.r, 0.0) : 0.0,
     tdcfFinite(c.g) ? max(c.g, 0.0) : 0.0,
     tdcfFinite(c.b) ? max(c.b, 0.0) : 0.0);
-  float lumOrig = dot(tdcfLuma, rgb) * tdcfTone.x;
+  float lumOrig = dot(tdcfLumaCoeff(), rgb) * tdcfTone.x;
   float lum = max(rgb.r, max(rgb.g, rgb.b));
   float w = tdcfDesat(lum * tdcfTone.x, tdcfHl.x, tdcfHl.y);
   float desatFactor = 0.0;
@@ -368,7 +399,8 @@ vec3 tdcfProcess(vec3 c) {
     if (tdcfFinite(ts) && ts > 0.0) rgb = rgb * (1.0 - ts) + lum * ts;
   }
   vec3 o = tdcfEval(rgb);
-  if (tdcfLookMix.y > 0.5) o = max(o * (1.0 - tdcfLookMix.x) + (tdcfLook * o) * tdcfLookMix.x, vec3(0.0));
+  int look = tdcfLook();
+  if (look > 0 && look < TDCF_MONOCHROME) o = max(o * (1.0 - tdcfLookMix.x) + (TDCF_LOOKS[clamp(look - 1, 0, ${COLOR_LOOKS.length / 9 - 1})] * o) * tdcfLookMix.x, vec3(0.0));
   // The pre-pass runs exactly while the recovery isn't 0 (its dormantWhen),
   // but its result is only the filter of this image where core says so (float
   // targets, drawn this frame); elsewhere the recovery is off.

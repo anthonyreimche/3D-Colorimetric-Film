@@ -16,10 +16,13 @@
 // along with darktable.  If not, see <http://www.gnu.org/licenses/>.
 //
 // The X/Z chroma lock as pure functions of the params. Transcribes
-// libre-dt-lab src/iop/3dcf.c (ccb00d1b9) _chroma_balance_from_xz,
-// _chroma_z_from_x (L3175-3188), _chroma_x_changed (L4036-4053),
-// _chroma_balance_changed (L4074-4122) and _chroma_reset_clicked
-// (L4129-4145). The lock and the balance are view state, not params.
+// libre-dt-lab src/iop/3dcf.c (ccb00d1b9) _chroma_balance_from_xz
+// (L3175-3188), _chroma_balance_changed (L4074-4122) and _chroma_reset_clicked
+// (L4129-4145). The locked strength slider departs from _chroma_x_changed
+// (L4036-4053), which binds it to X and derives Z as X / (1 + b) for a negative
+// balance: here it is the shared strength, which the favoured axis keeps in both
+// directions, as the balance's tooltip says. The lock and the balance are view
+// state, not params.
 
 import type { Params } from "../params";
 
@@ -33,29 +36,24 @@ export function balanceFromXZ(x: number, z: number): number {
   return z > 1e-6 ? clampf(x / z - 1, -1, 1) : 0;
 }
 
-export function zFromX(x: number, balance: number): number {
-  return balance >= 0 ? clampf(x * (1 - balance), 0, 10) : clampf(x / Math.max(1 + balance, 1e-3), 0, 10);
-}
+/** The shared strength the locked slider shows: the favoured axis's. */
+export const strengthOf = (p: Pick<Params, "chroma_x_contrast" | "chroma_z_contrast">): number =>
+  Math.max(p.chroma_x_contrast, p.chroma_z_contrast);
 
 type ChromaPatch = Partial<Pick<Params, "chroma_x_contrast" | "chroma_z_contrast" | "chroma_x_pivot" | "chroma_z_pivot">>;
 
-/** While locked, the X sliders drive both axes: Z follows X at the balance,
- *  and the Z pivot follows the X pivot. Other edits pass unchanged. */
-export function lockedEdit(from: Params, patch: Partial<Params>, balance: number): Partial<Params> {
-  if (patch.chroma_x_contrast === undefined && patch.chroma_x_pivot === undefined) return patch;
-  const next = { ...from, ...patch };
-  return { ...patch, chroma_z_contrast: zFromX(next.chroma_x_contrast, balance), chroma_z_pivot: next.chroma_x_pivot };
-}
-
-/** The balance slider: the larger axis's strength split by `balance`, the Z pivot on the X pivot. */
-export function balanceEdit(from: Params, balance: number): ChromaPatch {
-  const s = Math.max(from.chroma_x_contrast, from.chroma_z_contrast);
+/** While locked: the strength split by the balance, and the Z pivot on the X pivot. */
+export function strengthEdit(from: Params, strength: number, balance: number): ChromaPatch {
+  const b = clampf(balance, -1, 1);
   return {
-    chroma_x_contrast: s * Math.min(1, 1 + balance),
-    chroma_z_contrast: s * Math.min(1, 1 - balance),
+    chroma_x_contrast: strength * Math.min(1, 1 + b),
+    chroma_z_contrast: strength * Math.min(1, 1 - b),
     chroma_z_pivot: from.chroma_x_pivot,
   };
 }
+
+/** The balance slider: the shared strength split anew. */
+export const balanceEdit = (from: Params, balance: number): ChromaPatch => strengthEdit(from, strengthOf(from), balance);
 
 /** The reset button by the X pivot and the balance: both axes back to their defaults. */
 export const CHROMA_RESET: Required<ChromaPatch> = {

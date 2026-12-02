@@ -67,7 +67,7 @@ export function CurveGraph({ p }: { p: Params }): ReactElement {
   const t = api().ui.tokens;
   const d = graphData(p);
   const pt = ([x, y]: [number, number]) => `${(x * W).toFixed(2)},${((1 - y) * H).toFixed(2)}`;
-  const line = (points: [number, number][], opacity: number, width: number, stroke = t.textPrimary) =>
+  const line = (points: [number, number][], opacity: number, width: number, stroke: string = t.textPrimary) =>
     h("polyline", { points: points.filter(([, y]) => Number.isFinite(y)).map(pt).join(" "), fill: "none", stroke, strokeOpacity: opacity, strokeWidth: width });
   const guides = [
     ...[0.25, 0.5, 0.75].map((y) => h("line", { key: `y${y}`, x1: 0, x2: W, y1: (1 - y) * H, y2: (1 - y) * H, stroke: t.border, strokeWidth: 0.4, strokeDasharray: "2 2" })),

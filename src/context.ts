@@ -72,14 +72,18 @@ export interface Context {
 const MONO_FILTER_K = 0.1;
 const MONO_SIGMOID_GMAX = 4;
 
+/** The tone scale's exponent and toe, the same at every peak. */
+export const SSTS_G = 1.15;
+export const SSTS_T1 = 0.04;
+
 /** dt_st_ssts_init: the ACES 2.0 single-stage tone scale for a peak in nits. */
 export function sstsInit(peakLuminance: number): Ssts {
   const nr = 100;
-  const g = 1.15;
+  const g = SSTS_G;
   const c = 0.18;
   const cd = 10.013;
   const wg = 0.14;
-  const t1 = 0.04;
+  const t1 = SSTS_T1;
   const rHitMin = 128;
   const rHitMax = 896;
   const n = Math.max(peakLuminance, 1);
@@ -180,7 +184,7 @@ export function spectralBoundary(whiteX: number, whiteZ: number): number[] {
 
 export const SPECTRAL_BOUNDARY: readonly number[] = spectralBoundary(WHITE_X, WHITE_Z);
 
-/** st_chroma_contrast_sigmoid's normalised response, r(0) = 0 and r(1) = 1:
+/** st_chroma_contrast_sigmoid's normalized response, r(0) = 0 and r(1) = 1:
  *  (s(u) - s(0)) / (s(1) - s(0)) for s(x) = 1 / (1 + e^(-gain (x - shift))).
  *  Upstream subtracts the sigmoids in floats; at chroma contrast 0 the gain
  *  is held at 1e-4, the sigmoids differ by 2.5e-5 and the float difference
@@ -199,10 +203,13 @@ function chromaAxis(gain: number, pivot: number): ChromaAxis {
 
 const matAt = (table: readonly number[], i: number): Mat3 => toMat3(table.slice(i * 9, i * 9 + 9));
 
+/** The display target's index into LUMA, GAMUT_FWD and GAMUT_INV: Rec. 2020 when out of range. */
+export const displayTarget = (p: Params): number => (p.output_cs >= 0 && p.output_cs <= 4 ? p.output_cs : 1);
+
 /** st_compute_context, from params already held to their ranges. */
 export function computeContext(p: Params): Context {
   const mono = p.color_look === MONOCHROME;
-  const cs = p.output_cs >= 0 && p.output_cs <= 4 ? p.output_cs : 1;
+  const cs = displayTarget(p);
 
   const rawX = Math.max(p.chroma_x_contrast, 1e-4);
   const rawZ = Math.max(p.chroma_z_contrast, 1e-4);

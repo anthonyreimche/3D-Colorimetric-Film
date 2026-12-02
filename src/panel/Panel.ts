@@ -8,12 +8,14 @@ import { AUTO_MODES, autoAdjust, captureScene, type AutoMode } from "../autotune
 import { COLOR_LOOK_NAMES, DEFAULTS, DISPLAY_TARGETS, MONOCHROME, PARAMS, type Params } from "../params";
 import { qualify, readParams, unqualify, withinRange } from "../param-table";
 import { api, h } from "../runtime";
+import type { NoticeHandle, SliderProps } from "../safelight";
+import { SLIDER_LABELS, type SliderLabels } from "../settings";
 import { TRANSFORM_ID, TRANSFORM_NAME } from "../transform";
 import {
   ABNEY, CHROMATIC_BOOST, GAMUT, GREEN_FILTER, HIGHLIGHTS, LOOK_OPACITY, TONE, TOOLTIPS, VIBRANCE, chromaSliders, type SliderSpec,
 } from "./controls";
 import { CurveGraph } from "./Graph";
-import { CHROMA_RESET, balanceEdit, balanceFromXZ, lockedEdit } from "./model";
+import { CHROMA_RESET, balanceEdit, balanceFromXZ, strengthEdit, strengthOf } from "./model";
 
 export const PANEL_TITLE = TRANSFORM_NAME;
 export const INACTIVE_HINT = "This photo uses another display transform. Switch to 3D Colorimetric Film to edit its settings here.";
@@ -25,16 +27,32 @@ export const AUTO_NO_FRAME = "Nothing to measure: no photo is rendered yet, the 
 const LOCK_KEY = "chromaLocked";
 const MODE_KEY = "autoMode";
 const ADVANCED_KEY = "advancedOpen";
+const RENDERING_LABEL = "Contrast rendering";
 
 type Patch = Partial<Params>;
 
 const decimals = (step: number): number => (String(step).split(".")[1] ?? "").length;
 
-/** A value as its slider shows it: to the step's decimals plus a guard digit. Display only. */
-const shown = (value: number, step: number): number => Number(value.toFixed(decimals(step) + 1));
+/** A value as its slider shows it, snapped to the step. Display only; the bag keeps full precision. */
+const shown = (value: number, step: number): number => Number((Math.round(value / step) * step).toFixed(decimals(step)));
 
 const display = (s: Pick<SliderSpec, "scale" | "offset">, v: number): number => v * s.scale + s.offset;
 const stored = (s: Pick<SliderSpec, "scale" | "offset">, v: number): number => (v - s.offset) / s.scale;
+
+/** The entries of a qualified patch that differ from `base`. A key the bag lacks reads as its default, so
+ *  writing the default to it anyway would make a step, or a line in one, that changes nothing. */
+const changes = (patch: Readonly<Record<string, unknown>>, base: Params): Record<string, unknown> => {
+  const was = qualify(TRANSFORM_ID, base);
+  return Object.fromEntries(Object.entries(patch).filter(([k, v]) => !Object.is(v, was[k])));
+};
+
+/** Below this neither axis has a strength to split, so the params hold no balance. */
+const NO_STRENGTH = 1e-6;
+
+const sameParams = (a: Params, b: Params): boolean => (Object.keys(PARAMS) as (keyof Params)[]).every((k) => a[k] === b[k]);
+
+// The panel header's reset tells each open panel the params it left, so a balance held on them goes.
+const balanceResets = new Set<(at: Params) => void>();
 
 function choose(): void {
   const dev = api().stores.useDevelopStore.getState();
@@ -47,17 +65,24 @@ export function resetActive(): void {
   const host = api();
   const dev = host.stores.useDevelopStore.getState();
   if (host.pipelines.effectiveId(dev.params.displayTransform) !== TRANSFORM_ID) return;
-  dev.setDynParams(qualify(TRANSFORM_ID, DEFAULTS));
-  void dev.commitEdit(`${TRANSFORM_NAME} reset`);
+  const patch = changes(qualify(TRANSFORM_ID, DEFAULTS), readParams(PARAMS, unqualify(TRANSFORM_ID, dev.paramBag)));
+  if (Object.keys(patch).length > 0) {
+    dev.setDynParams(patch);
+    void dev.commitEdit(`${TRANSFORM_NAME} reset`);
+  }
+  for (const forget of balanceResets) forget(DEFAULTS);
 }
+
+/** One of a button's labels laid in a shared grid cell: hidden, it still takes its room. */
+const buttonFace = (on: boolean, content: ReactNode): ReactElement =>
+  h("span", { "aria-hidden": on ? undefined : true, style: { gridArea: "1 / 1", visibility: on ? "visible" : "hidden" } }, content);
 
 function Inactive(): ReactElement {
   const ui = api().ui;
   return h(
     ui.Stack,
     { gap: 8, style: { padding: 12 } },
-    h("p", { style: { margin: 0, color: ui.tokens.textSecondary, fontSize: 11 } }, INACTIVE_HINT),
-    h(ui.Row, { gap: 6, wrap: true }, h(ui.Button, { onClick: choose }, `Use ${TRANSFORM_NAME}`)),
+    h(ui.Row, { gap: 6, wrap: true }, h(ui.Button, { onClick: choose, title: INACTIVE_HINT }, `Use ${TRANSFORM_NAME}`)),
   );
 }
 
@@ -70,81 +95,156 @@ export function FilmPanel(): ReactElement {
   // A photo without a pick follows the Preferences default, so a change of it draws again.
   usePipelineStore((s) => s.activeId);
   if (host.pipelines.effectiveId(pick) !== TRANSFORM_ID) return h(Inactive, null);
-  // Keyed per photo, so a new photo starts with no message and no gesture.
+  // Keyed per photo, so a new photo starts with no gesture.
   return h(Body, { key: photoId, processVersion });
+}
+
+
+function useSliderLabels(): SliderLabels {
+  const host = api();
+  const { useEffect, useState } = host.react;
+  const read = (): SliderLabels => (host.settings.get<unknown>(SLIDER_LABELS, "short") === "full" ? "full" : "short");
+  const [labels, setLabels] = useState(read);
+  useEffect(
+    () =>
+      host.settings.onChange((key) => {
+        if (key === SLIDER_LABELS) setLabels(read());
+      }),
+    [],
+  );
+  return labels;
 }
 
 function Body({ processVersion }: { processVersion: number | undefined }): ReactElement {
   const host = api();
-  const { useRef, useState } = host.react;
+  const { useEffect, useRef, useState } = host.react;
   const kit = host.ui;
   const dev = host.stores.useDevelopStore;
   const scope = host.develop.useParamScope();
+  const labels = useSliderLabels();
   const [locked, setLocked] = useState<boolean>(() => host.settings.get(LOCK_KEY, true));
   const [mode, setMode] = useState<AutoMode>(() => host.settings.get<AutoMode>(MODE_KEY, 1));
   const [advanced, setAdvanced] = useState<boolean>(() => host.settings.get(ADVANCED_KEY, false));
-  const [message, setMessage] = useState<string | null>(null);
-  // The balance while both axes are 0, where the params can't hold it (upstream's slider keeps its own value).
-  const [heldBalance, setHeldBalance] = useState(0);
+  // Upstream's balance slider keeps its value while both axes are at 0, so raising the strength again splits
+  // it as before; the params can't hold it there. A panel edit that leaves both at 0 holds the balance it
+  // started from against the params it left, so undo and redo find it on that step and on no other.
+  const held = useRef<{ at: Params; balance: number }[]>([]);
+  const [, redraw] = useState(0);
+  const forgetBalance = (at: Params) => {
+    held.current = held.current.filter((e) => !sameParams(e.at, at));
+    redraw((n) => n + 1);
+  };
+  useEffect(() => {
+    balanceResets.add(forgetBalance);
+    return () => void balanceResets.delete(forgetBalance);
+  }, []);
   // A gesture's start: its params, the bag as it stored them, and the bag keys the gesture's writes have set.
   const started = useRef<{ from: Params; stored: Readonly<Record<string, unknown>>; keys: Set<string> } | null>(null);
+  // Auto adjust's warning, taken down when it runs again or the panel goes; a warning otherwise stays.
+  const autoNotice = useRef<NoticeHandle | null>(null);
+  useEffect(() => () => autoNotice.current?.close(), []);
+  // A measurement can take minutes while the renderer builds programs; the ref holds off a second click
+  // before the disabled button has drawn.
+  const measuringNow = useRef(false);
+  const [measuring, setMeasuring] = useState(false);
+  const showMeasuring = kit.useDelayedFlag(measuring);
 
   const read = (): Params => readParams(PARAMS, unqualify(TRANSFORM_ID, scope.getParams()));
   const p = read();
   const mono = p.color_look === MONOCHROME;
-  const strength = Math.max(p.chroma_x_contrast, p.chroma_z_contrast);
-  const balanceOf = (q: Params): number =>
-    Math.max(q.chroma_x_contrast, q.chroma_z_contrast) > 1e-6 ? balanceFromXZ(q.chroma_x_contrast, q.chroma_z_contrast) : heldBalance;
-  const balance = strength > 1e-6 ? balanceFromXZ(p.chroma_x_contrast, p.chroma_z_contrast) : heldBalance;
-
-  const coupled = (from: Params, patch: Patch): Record<string, unknown> => {
-    const held = withinRange(PARAMS, patch);
-    return qualify(TRANSFORM_ID, withinRange(PARAMS, locked ? lockedEdit(from, held, balanceOf(from)) : held));
+  const strength = strengthOf(p);
+  const balanceOf = (q: Params): number => {
+    if (strengthOf(q) > NO_STRENGTH) return balanceFromXZ(q.chroma_x_contrast, q.chroma_z_contrast);
+    for (let i = held.current.length - 1; i >= 0; i--) if (sameParams(held.current[i].at, q)) return held.current[i].balance;
+    return 0;
   };
+  const balance = balanceOf(p);
+  /** After a panel edit from `from`: the balance it started from held on the params it left, or, for a
+   *  reset, none held there. */
+  const settle = (from: Params, keepBalance: boolean) => {
+    const now = read();
+    const kept = keepBalance && strengthOf(now) <= NO_STRENGTH ? balanceOf(from) : 0;
+    forgetBalance(now);
+    if (kept !== 0) held.current.push({ at: now, balance: kept });
+  };
+
   /** A menu, button or toggle: written and committed at once. */
-  const write = (patch: Patch, label: string) => {
-    scope.setParams(qualify(TRANSFORM_ID, withinRange(PARAMS, patch)));
-    scope.commit(label);
+  const write = (patch: Patch, label: string, keepBalance = true) => {
+    const from = read();
+    const next = changes(qualify(TRANSFORM_ID, withinRange(PARAMS, patch)), from);
+    if (Object.keys(next).length > 0) {
+      scope.setParams(next);
+      scope.commit(label);
+    }
+    settle(from, keepBalance);
   };
   const start = () => (started.current ??= { from: read(), stored: scope.getParams(), keys: new Set<string>() });
   // A slider gesture couples from the params it started from, so the frames of a drag or the keystrokes
   // of a typed number land where one jump to the last value would; a key an earlier write set goes back
   // to what the start stored unless this write sets it too.
-  const lay = (next: Record<string, unknown>) => {
-    const { stored: was, keys } = start();
+  const lay = (patch: Record<string, unknown>) => {
+    const { from, stored: was, keys } = start();
+    const next = changes(patch, from);
     for (const k of Object.keys(next)) keys.add(k);
     const laid: Record<string, unknown> = {};
     for (const k of keys) laid[k] = k in next ? next[k] : was[k];
     scope.setParams(laid);
   };
   const commit = (label: string) => {
+    const from = started.current?.from;
     started.current = null;
     scope.commit(label);
+    if (from) settle(from, true);
   };
 
-  const slider = (s: SliderSpec, label = s.label): ReactNode => {
+  /** Core's Slider names its fields after the label it shows, so a short one sits in a group with the full name. */
+  const labelled = (spec: Pick<SliderSpec, "label" | "short" | "tooltip" | "unit">, key: string, props: Omit<SliderProps, "label" | "title">, note = "") => {
+    const short = labels === "short" ? spec.short : undefined;
+    const tip = `${spec.tooltip} (${spec.unit === "EV" ? "In EV" : "In %"}.)${note}`;
+    const slider = h(host.components.Slider, { key, ...props, label: short ?? spec.label, title: short ? `${spec.label}: ${tip}` : tip });
+    return short ? h("div", { key, role: "group", "aria-label": spec.label }, slider) : slider;
+  };
+
+  /** A slider over its param's range, showing `value` and writing what `edit` makes of a stored value. */
+  const slider = (s: SliderSpec, value = p[s.key] as number, edit = (v: number, _from: Params): Patch => ({ [s.key]: v })): ReactNode => {
     const def = PARAMS[s.key];
     const a = display(s, def.min);
     const b = display(s, def.max);
-    const now = shown(display(s, p[s.key] as number), s.step);
-    return h(
-      "div",
-      { key: s.key, title: `${s.tooltip} (${s.unit === "EV" ? "In EV" : "In %"}.)` },
-      h(host.components.Slider, {
-        label,
-        value: now,
-        min: Math.min(a, b),
-        max: Math.max(a, b),
-        step: s.step,
-        defaultValue: display(s, def.default),
-        onChange: (v: number) => lay(coupled(start().from, { [s.key]: stored(s, v) })),
-        onCommit: () => commit(label),
-      }),
-    );
+    return labelled(s, s.key, {
+      value: shown(display(s, value), s.step),
+      min: Math.min(a, b),
+      max: Math.max(a, b),
+      step: s.step,
+      defaultValue: display(s, def.default),
+      onChange: (v: number) => {
+        const from = start().from;
+        lay(qualify(TRANSFORM_ID, withinRange(PARAMS, edit(stored(s, v), from))));
+      },
+      onCommit: () => commit(s.label),
+    });
   };
+  // Locked, the strength slider shows and sets the shared strength, held to the axes' range before the split.
+  const { min: strengthMin, max: strengthMax } = PARAMS.chroma_x_contrast;
+  const strengthSlider = (s: SliderSpec): ReactNode =>
+    slider(s, strength, (v, from) => strengthEdit(from, Math.min(Math.max(v, strengthMin), strengthMax), balanceOf(from)));
 
+  const dropAutoNotice = () => {
+    autoNotice.current?.close();
+    autoNotice.current = null;
+  };
   const runAuto = async () => {
-    setMessage(null);
+    if (measuringNow.current) return;
+    measuringNow.current = true;
+    setMeasuring(true);
+    try {
+      await measure();
+    } finally {
+      measuringNow.current = false;
+      setMeasuring(false);
+    }
+  };
+  const measure = async () => {
+    dropAutoNotice();
     const photo = dev.getState().photoId;
     let frame: Awaited<ReturnType<typeof captureScene>>;
     try {
@@ -155,33 +255,34 @@ function Body({ processVersion }: { processVersion: number | undefined }): React
     // A capture belongs to the photo and the transform it started on.
     const now = dev.getState();
     if (now.photoId !== photo || host.pipelines.effectiveId(now.params.displayTransform) !== TRANSFORM_ID) return;
-    if (frame === "unsupported") return setMessage(AUTO_UNSUPPORTED);
-    const result = frame === "no frame" ? null : autoAdjust(frame.data, frame.width * frame.height, mode);
-    if (!result) return setMessage(AUTO_NO_FRAME);
+    const result = frame === "unsupported" || frame === "no frame" ? null : autoAdjust(frame.data, frame.width * frame.height, mode);
+    if (!result) {
+      autoNotice.current = host.ui.notify({ message: frame === "unsupported" ? AUTO_UNSUPPORTED : AUTO_NO_FRAME, tone: "warning" });
+      return;
+    }
     write(result, "Auto adjust");
   };
 
   const chroma = chromaSliders(mono, locked);
   const lookActive = p.color_look >= 1 && p.color_look <= 10;
-  const muted = { margin: 0, color: kit.tokens.textMuted, fontSize: 11 };
 
-  const balanceSlider = h(
-    "div",
-    { key: "balance", title: `${chroma.balance.tooltip} (In %.)` },
-    h(host.components.Slider, {
-      label: chroma.balance.label,
+  // With no strength on either axis there is nothing to split, and a move the params can't hold would be
+  // no undo step.
+  const idle = strength <= NO_STRENGTH;
+  const balanceSlider = labelled(
+    chroma.balance,
+    "balance",
+    {
       value: shown(balance * 100, 1),
       min: -100,
       max: 100,
       step: 1,
       defaultValue: 0,
-      onChange: (v: number) => {
-        const b = Math.min(Math.max(v / 100, -1), 1);
-        setHeldBalance(b);
-        lay(qualify(TRANSFORM_ID, withinRange(PARAMS, balanceEdit(start().from, b))));
-      },
+      disabled: idle,
+      onChange: (v: number) => lay(qualify(TRANSFORM_ID, withinRange(PARAMS, balanceEdit(start().from, Math.min(Math.max(v / 100, -1), 1))))),
       onCommit: () => commit(chroma.balance.label),
-    }),
+    },
+    idle ? ` Set a ${chroma.x.label.toLowerCase()} first.` : "",
   );
   const resetChroma = h(
     kit.Button,
@@ -189,13 +290,10 @@ function Body({ processVersion }: { processVersion: number | undefined }): React
       key: "reset-chroma",
       size: "sm",
       variant: "ghost",
-      title: TOOLTIPS.reset,
-      onClick: () => {
-        setHeldBalance(0);
-        write(CHROMA_RESET, "Reset chroma contrast");
-      },
+      title: mono ? TOOLTIPS.resetFilters : TOOLTIPS.reset,
+      onClick: () => write(CHROMA_RESET, chroma.reset, false),
     },
-    "Reset chroma contrast",
+    chroma.reset,
   );
 
   const tone = h(
@@ -203,12 +301,12 @@ function Body({ processVersion }: { processVersion: number | undefined }): React
     { title: "Tone" },
     h(
       kit.Stack,
-      { gap: 6 },
+      { gap: 4 },
       h(
         kit.Row,
         { gap: 6 },
         h(kit.Select, {
-          ariaLabel: "Auto adjust rendering",
+          ariaLabel: RENDERING_LABEL,
           title: TOOLTIPS.mode,
           value: String(mode),
           options: AUTO_MODES.map((label, i) => ({ value: String(i), label })),
@@ -218,13 +316,27 @@ function Body({ processVersion }: { processVersion: number | undefined }): React
             setMode(m);
           },
         }),
+        // The menu takes the row's width, so the button holds its own rather than wrapping; both labels share
+        // one grid cell, so it keeps the wider one's width while they swap and the menu beside it stays put.
         h(
           kit.Button,
-          { size: "sm", disabled: !host.develop.captureFloatFrame, title: host.develop.captureFloatFrame ? TOOLTIPS.auto : AUTO_UNSUPPORTED, onClick: () => void runAuto() },
-          "Auto adjust",
+          {
+            size: "sm",
+            title: TOOLTIPS.auto,
+            style: { whiteSpace: "nowrap" },
+            disabled: measuring,
+            "aria-busy": measuring || undefined,
+            onClick: () => void runAuto(),
+          },
+          h(
+            "span",
+            { style: { display: "inline-grid", justifyItems: "center" } },
+            buttonFace(!showMeasuring, "Auto adjust"),
+            buttonFace(showMeasuring, h(kit.LoadingDots, { label: "Measuring" })),
+          ),
         ),
       ),
-      ...TONE.map((s) => slider(s)),
+      h(kit.Stack, { gap: 2 }, ...TONE.map((s) => slider(s))),
     ),
   );
 
@@ -233,83 +345,83 @@ function Body({ processVersion }: { processVersion: number | undefined }): React
     { title: "Colour" },
     h(
       kit.Stack,
-      { gap: 6 },
+      { gap: 4 },
       h(kit.Select, {
-        ariaLabel: "Colour look",
+        ariaLabel: PARAMS.color_look.label,
         title: TOOLTIPS.look,
         value: String(p.color_look),
         options: COLOR_LOOK_NAMES.map((label, i) => ({ value: String(i), label })),
-        onChange: (v: string) => write({ color_look: Number(v) }, "Colour look"),
+        onChange: (v: string) => write({ color_look: Number(v) }, PARAMS.color_look.label),
       }),
-      lookActive ? slider(LOOK_OPACITY) : null,
-      mono ? null : slider(VIBRANCE),
-      mono ? null : slider(CHROMATIC_BOOST),
-      slider(chroma.x),
       h(
-        "div",
-        { key: "lock", title: TOOLTIPS.lock },
+        kit.Stack,
+        { gap: 2 },
+        lookActive ? slider(LOOK_OPACITY) : null,
+        mono ? null : slider(VIBRANCE),
+        mono ? null : slider(CHROMATIC_BOOST),
+        locked ? strengthSlider(chroma.x) : slider(chroma.x),
+      ),
+      h(
+        kit.Row,
+        null,
         h(kit.Toggle, {
           checked: locked,
           label: "Lock X and Z",
+          title: TOOLTIPS.lock,
           onChange: (v: boolean) => {
             host.settings.set(LOCK_KEY, v);
             setLocked(v);
           },
         }),
       ),
-      locked ? balanceSlider : slider(chroma.xPivot),
-      locked ? null : slider(chroma.z),
-      locked ? null : slider(chroma.zPivot),
+      h(
+        kit.Stack,
+        { gap: 2 },
+        locked ? balanceSlider : slider(chroma.xPivot),
+        locked ? null : slider(chroma.z),
+        locked ? null : slider(chroma.zPivot),
+      ),
       resetChroma,
-      mono ? slider(GREEN_FILTER) : null,
-      mono ? null : slider(ABNEY),
+      h(kit.Stack, { gap: 2 }, mono ? slider(GREEN_FILTER) : slider(ABNEY)),
     ),
   );
 
-  const toggleAdvanced = h(
-    kit.Button,
-    {
-      variant: "ghost",
-      size: "sm",
-      "aria-label": `${advanced ? "Hide" : "Show"} advanced`,
-      onClick: () => {
-        host.settings.set(ADVANCED_KEY, !advanced);
-        setAdvanced(!advanced);
-      },
-    },
-    advanced ? "Hide" : "Show",
-  );
   const advancedSection = h(
     kit.Section,
-    { title: "Advanced", right: toggleAdvanced },
-    advanced
-      ? h(
-          kit.Stack,
-          { gap: 6 },
-          h("p", { style: muted }, "Highlights"),
-          ...HIGHLIGHTS.map((s) => slider(s)),
-          h("p", { style: muted }, "Gamut"),
-          ...GAMUT.map((s) => slider(s)),
-          h(kit.Select, {
-            ariaLabel: "Display target",
-            title: TOOLTIPS.target,
-            value: String(p.output_cs),
-            options: DISPLAY_TARGETS.map((label, i) => ({ value: String(i), label })),
-            onChange: (v: string) => write({ output_cs: Number(v) }, "Display target"),
-          }),
-        )
-      : null,
+    {
+      title: "Advanced",
+      collapsible: true,
+      open: advanced,
+      onOpenChange: (open: boolean) => {
+        host.settings.set(ADVANCED_KEY, open);
+        setAdvanced(open);
+      },
+    },
+    h(
+      kit.Stack,
+      { gap: 4 },
+      h(kit.Stack, { gap: 2 }, ...HIGHLIGHTS.map((s) => slider(s))),
+      h(kit.Stack, { gap: 2 }, ...GAMUT.map((s) => slider(s))),
+      h(kit.Select, {
+        ariaLabel: PARAMS.output_cs.label,
+        title: TOOLTIPS.target,
+        value: String(p.output_cs),
+        options: DISPLAY_TARGETS.map((label, i) => ({ value: String(i), label })),
+        onChange: (v: string) => write({ output_cs: Number(v) }, PARAMS.output_cs.label),
+      }),
+    ),
   );
 
   // Core panels lay their content out inside a 12 px inset (px-3 py-3).
   return h(
     kit.Stack,
     { gap: 10, style: { padding: 12 } },
-    (processVersion ?? 1) < 2 ? h("p", { style: muted }, OLDER_PROCESSING) : null,
+    (processVersion ?? 1) < 2
+      ? h("span", { key: "older", title: OLDER_PROCESSING, style: { alignSelf: "flex-start" } }, h(kit.Badge, null, "Older processing"))
+      : null,
     h(CurveGraph, { p }),
     tone,
     colour,
     advancedSection,
-    message ? h("p", { style: { margin: 0, color: kit.tokens.textSecondary, fontSize: 11 } }, message) : null,
   );
 }
