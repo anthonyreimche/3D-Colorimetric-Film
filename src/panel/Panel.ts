@@ -78,11 +78,13 @@ const buttonFace = (on: boolean, content: ReactNode): ReactElement =>
   h("span", { "aria-hidden": on ? undefined : true, style: { gridArea: "1 / 1", visibility: on ? "visible" : "hidden" } }, content);
 
 function Inactive(): ReactElement {
-  const ui = api().ui;
+  const host = api();
+  const ui = host.ui;
+  const t = host.i18n.useT();
   return h(
     ui.Stack,
     { gap: 8, style: { padding: 12 } },
-    h(ui.Row, { gap: 6, wrap: true }, h(ui.Button, { onClick: choose, title: INACTIVE_HINT }, `Use ${TRANSFORM_NAME}`)),
+    h(ui.Row, { gap: 6, wrap: true }, h(ui.Button, { onClick: choose, title: t(INACTIVE_HINT) }, t("Use {name}", { name: t(TRANSFORM_NAME) }))),
   );
 }
 
@@ -122,6 +124,7 @@ function Body({ processVersion }: { processVersion: number | undefined }): React
   const dev = host.stores.useDevelopStore;
   const scope = host.develop.useParamScope();
   const labels = useSliderLabels();
+  const t = host.i18n.useT();
   const [locked, setLocked] = useState<boolean>(() => host.settings.get(LOCK_KEY, true));
   const [mode, setMode] = useState<AutoMode>(() => host.settings.get<AutoMode>(MODE_KEY, 1));
   const [advanced, setAdvanced] = useState<boolean>(() => host.settings.get(ADVANCED_KEY, false));
@@ -197,12 +200,15 @@ function Body({ processVersion }: { processVersion: number | undefined }): React
     if (from) settle(from, true);
   };
 
-  /** Core's Slider names its fields after the label it shows, so a short one sits in a group with the full name. */
-  const labelled = (spec: Pick<SliderSpec, "label" | "short" | "tooltip" | "unit">, key: string, props: Omit<SliderProps, "label" | "title">, note = "") => {
+  /** Core's Slider names its fields after the label it shows, so a short one sits in a group with the full name.
+   *  `note`, a sentence of its own, ends the tooltip. */
+  const labelled = (spec: Pick<SliderSpec, "label" | "short" | "tooltip" | "unit">, key: string, props: Omit<SliderProps, "label" | "title">, note?: string) => {
     const short = labels === "short" ? spec.short : undefined;
-    const tip = `${spec.tooltip} (${spec.unit === "EV" ? "In EV" : "In %"}.)${note}`;
-    const slider = h(host.components.Slider, { key, ...props, label: short ?? spec.label, title: short ? `${spec.label}: ${tip}` : tip });
-    return short ? h("div", { key, role: "group", "aria-label": spec.label }, slider) : slider;
+    const label = t(spec.label);
+    const inUnit = t(spec.unit === "EV" ? "{tooltip} (In EV.)" : "{tooltip} (In %.)", { tooltip: t(spec.tooltip) });
+    const tip = note ? t("{tooltip} {note}", { tooltip: inUnit, note: t(note) }) : inUnit;
+    const slider = h(host.components.Slider, { key, ...props, label: short ? t(short) : label, title: short ? t("{label}: {tooltip}", { label, tooltip: tip }) : tip });
+    return short ? h("div", { key, role: "group", "aria-label": label }, slider) : slider;
   };
 
   /** A slider over its param's range, showing `value` and writing what `edit` makes of a stored value. */
@@ -257,7 +263,7 @@ function Body({ processVersion }: { processVersion: number | undefined }): React
     if (now.photoId !== photo || host.pipelines.effectiveId(now.params.displayTransform) !== TRANSFORM_ID) return;
     const result = frame === "unsupported" || frame === "no frame" ? null : autoAdjust(frame.data, frame.width * frame.height, mode);
     if (!result) {
-      autoNotice.current = host.ui.notify({ message: frame === "unsupported" ? AUTO_UNSUPPORTED : AUTO_NO_FRAME, tone: "warning" });
+      autoNotice.current = host.ui.notify({ message: host.i18n.t(frame === "unsupported" ? AUTO_UNSUPPORTED : AUTO_NO_FRAME), tone: "warning" });
       return;
     }
     write(result, "Auto adjust");
@@ -282,7 +288,7 @@ function Body({ processVersion }: { processVersion: number | undefined }): React
       onChange: (v: number) => lay(qualify(TRANSFORM_ID, withinRange(PARAMS, balanceEdit(start().from, Math.min(Math.max(v / 100, -1), 1))))),
       onCommit: () => commit(chroma.balance.label),
     },
-    idle ? ` Set a ${chroma.x.label.toLowerCase()} first.` : "",
+    idle ? chroma.balance.idle : undefined,
   );
   const resetChroma = h(
     kit.Button,
@@ -290,15 +296,15 @@ function Body({ processVersion }: { processVersion: number | undefined }): React
       key: "reset-chroma",
       size: "sm",
       variant: "ghost",
-      title: mono ? TOOLTIPS.resetFilters : TOOLTIPS.reset,
+      title: t(mono ? TOOLTIPS.resetFilters : TOOLTIPS.reset),
       onClick: () => write(CHROMA_RESET, chroma.reset, false),
     },
-    chroma.reset,
+    t(chroma.reset),
   );
 
   const tone = h(
     kit.Section,
-    { title: "Tone" },
+    { title: t("Tone") },
     h(
       kit.Stack,
       { gap: 4 },
@@ -306,10 +312,10 @@ function Body({ processVersion }: { processVersion: number | undefined }): React
         kit.Row,
         { gap: 6 },
         h(kit.Select, {
-          ariaLabel: RENDERING_LABEL,
-          title: TOOLTIPS.mode,
+          ariaLabel: t(RENDERING_LABEL),
+          title: t(TOOLTIPS.mode),
           value: String(mode),
-          options: AUTO_MODES.map((label, i) => ({ value: String(i), label })),
+          options: AUTO_MODES.map((label, i) => ({ value: String(i), label: t(label) })),
           onChange: (v: string) => {
             const m = Number(v) as AutoMode;
             host.settings.set(MODE_KEY, m);
@@ -322,7 +328,7 @@ function Body({ processVersion }: { processVersion: number | undefined }): React
           kit.Button,
           {
             size: "sm",
-            title: TOOLTIPS.auto,
+            title: t(TOOLTIPS.auto),
             style: { whiteSpace: "nowrap" },
             disabled: measuring,
             "aria-busy": measuring || undefined,
@@ -331,8 +337,8 @@ function Body({ processVersion }: { processVersion: number | undefined }): React
           h(
             "span",
             { style: { display: "inline-grid", justifyItems: "center" } },
-            buttonFace(!showMeasuring, "Auto adjust"),
-            buttonFace(showMeasuring, h(kit.LoadingDots, { label: "Measuring" })),
+            buttonFace(!showMeasuring, t("Auto adjust")),
+            buttonFace(showMeasuring, h(kit.LoadingDots, { label: t("Measuring") })),
           ),
         ),
       ),
@@ -342,15 +348,15 @@ function Body({ processVersion }: { processVersion: number | undefined }): React
 
   const colour = h(
     kit.Section,
-    { title: "Colour" },
+    { title: t("Colour") },
     h(
       kit.Stack,
       { gap: 4 },
       h(kit.Select, {
-        ariaLabel: PARAMS.color_look.label,
-        title: TOOLTIPS.look,
+        ariaLabel: t(PARAMS.color_look.label),
+        title: t(TOOLTIPS.look),
         value: String(p.color_look),
-        options: COLOR_LOOK_NAMES.map((label, i) => ({ value: String(i), label })),
+        options: COLOR_LOOK_NAMES.map((label, i) => ({ value: String(i), label: t(label) })),
         onChange: (v: string) => write({ color_look: Number(v) }, PARAMS.color_look.label),
       }),
       h(
@@ -366,8 +372,8 @@ function Body({ processVersion }: { processVersion: number | undefined }): React
         null,
         h(kit.Toggle, {
           checked: locked,
-          label: "Lock X and Z",
-          title: TOOLTIPS.lock,
+          label: t("Lock X and Z"),
+          title: t(TOOLTIPS.lock),
           onChange: (v: boolean) => {
             host.settings.set(LOCK_KEY, v);
             setLocked(v);
@@ -389,7 +395,7 @@ function Body({ processVersion }: { processVersion: number | undefined }): React
   const advancedSection = h(
     kit.Section,
     {
-      title: "Advanced",
+      title: t("Advanced"),
       collapsible: true,
       open: advanced,
       onOpenChange: (open: boolean) => {
@@ -403,8 +409,8 @@ function Body({ processVersion }: { processVersion: number | undefined }): React
       h(kit.Stack, { gap: 2 }, ...HIGHLIGHTS.map((s) => slider(s))),
       h(kit.Stack, { gap: 2 }, ...GAMUT.map((s) => slider(s))),
       h(kit.Select, {
-        ariaLabel: PARAMS.output_cs.label,
-        title: TOOLTIPS.target,
+        ariaLabel: t(PARAMS.output_cs.label),
+        title: t(TOOLTIPS.target),
         value: String(p.output_cs),
         options: DISPLAY_TARGETS.map((label, i) => ({ value: String(i), label })),
         onChange: (v: string) => write({ output_cs: Number(v) }, PARAMS.output_cs.label),
@@ -417,7 +423,7 @@ function Body({ processVersion }: { processVersion: number | undefined }): React
     kit.Stack,
     { gap: 10, style: { padding: 12 } },
     (processVersion ?? 1) < 2
-      ? h("span", { key: "older", title: OLDER_PROCESSING, style: { alignSelf: "flex-start" } }, h(kit.Badge, null, "Older processing"))
+      ? h("span", { key: "older", title: t(OLDER_PROCESSING), style: { alignSelf: "flex-start" } }, h(kit.Badge, null, t("Older processing")))
       : null,
     h(CurveGraph, { p }),
     tone,

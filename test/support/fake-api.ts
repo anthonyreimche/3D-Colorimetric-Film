@@ -82,7 +82,7 @@ type FakeUi = Pick<SafelightAPI["ui"], "Button" | "Select" | "SegmentedControl" 
 };
 
 /** The members of SafelightAPI this fake implements, typed against the real thing. */
-type FakeMembers = Pick<SafelightAPI, "version" | "extensionId" | "react" | "registerPipeline" | "registerPanel" | "registerSettings"> & {
+type FakeMembers = Pick<SafelightAPI, "version" | "extensionId" | "react" | "registerPipeline" | "registerPanel" | "registerSettings" | "i18n"> & {
   settings: Pick<SafelightAPI["settings"], "get" | "set" | "onChange">;
   components: Pick<SafelightAPI["components"], "Slider">;
   ui: FakeUi;
@@ -222,6 +222,8 @@ export interface Rig {
   pipelines: PipelineContribution[];
   panels: PanelContribution[];
   settings: Map<string, unknown>;
+  /** Every key the extension asked api.i18n for, in any language. */
+  asked: Set<string>;
 }
 
 export interface RigOptions {
@@ -234,9 +236,22 @@ export interface RigOptions {
   frame?: FloatFrame | null | Promise<FloatFrame | null> | "fails";
   /** The Preferences default a photo without a pick follows, at the start. */
   defaultTransform?: string;
+  /** The interface language, and its messages by English key; English when left out. */
+  language?: string;
+  messages?: Record<string, string>;
 }
 
+/** Fills `{name}` placeholders the way core does; plural forms aren't needed here. */
+const fill = (text: string, values?: Readonly<Record<string, string | number>>): string =>
+  text.replace(/\{(\w+)\}/g, (token, name: string) => (values?.[name] === undefined ? token : String(values[name])));
+
 export function fakeApi(o: RigOptions = {}): Rig {
+  const asked = new Set<string>();
+  const language = o.language ?? "en";
+  const t = (key: string, values?: Readonly<Record<string, string | number>>): string => {
+    asked.add(key);
+    return fill(o.messages?.[key] ?? key, values);
+  };
   const commits: string[] = [];
   const captures: FloatCaptureOptions[] = [];
   const notices: NoticeOptions[] = [];
@@ -289,6 +304,13 @@ export function fakeApi(o: RigOptions = {}): Rig {
     registerPipeline: (c) => void pipelines.push(c),
     registerPanel: (c) => void panels.push(c),
     registerSettings: (c) => void registeredSettings.push(c),
+    i18n: {
+      t,
+      useT: () => t,
+      language: () => language,
+      useLanguage: () => language,
+      onChange: () => () => {},
+    },
     settings: {
       get: <T,>(key: string, fallback: T): T => (settings.has(key) ? (settings.get(key) as T) : fallback),
       set: (key, value) => {
@@ -352,6 +374,7 @@ export function fakeApi(o: RigOptions = {}): Rig {
     pipelines,
     panels,
     settings,
+    asked,
   };
 }
 

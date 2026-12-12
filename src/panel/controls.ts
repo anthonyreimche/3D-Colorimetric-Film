@@ -141,7 +141,15 @@ export const GREEN_FILTER = pct(
 export function chromaSliders(
   mono: boolean,
   locked: boolean,
-): { x: SliderSpec; xPivot: SliderSpec; z: SliderSpec; zPivot: SliderSpec; balance: Omit<SliderSpec, "key">; reset: string } {
+): {
+  x: SliderSpec;
+  xPivot: SliderSpec;
+  z: SliderSpec;
+  zPivot: SliderSpec;
+  /** `idle`: what the balance's tooltip adds while there is no strength to split. */
+  balance: Omit<SliderSpec, "key"> & { idle: string };
+  reset: string;
+} {
   const contrast = (key: Key, label: string, short: string | undefined, tooltip: string) => pct(key, label, tooltip, 10, 0, 0.1, short);
   const pivot = (key: Key, label: string, short: string | undefined, tooltip: string) => pct(key, label, tooltip, 1, -50, 0.1, short);
   if (mono) {
@@ -167,6 +175,7 @@ export function chromaSliders(
         short: "Balance",
         tooltip:
           "How the balance splits the monochrome filter strength: the favoured axis keeps the full strength, the other is reduced in proportion. 0% is symmetric, +100% warm only, -100% cool only.",
+        idle: "Set a filter strength first.",
         unit: "%",
         scale: 100,
         offset: 0,
@@ -202,6 +211,7 @@ export function chromaSliders(
       short: "Balance",
       tooltip:
         "How the balance splits the chroma contrast: the favoured axis keeps the full strength, the other is reduced in proportion. 0% is symmetric (X = Z), +100% X only, -100% Z only.",
+      idle: "Set a chroma contrast first.",
       unit: "%",
       scale: 100,
       offset: 0,

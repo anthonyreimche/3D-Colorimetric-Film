@@ -64,7 +64,9 @@ const W = 160;
 const H = 100;
 
 export function CurveGraph({ p }: { p: Params }): ReactElement {
-  const t = api().ui.tokens;
+  const host = api();
+  const t = host.ui.tokens;
+  const tr = host.i18n.useT();
   const d = graphData(p);
   const pt = ([x, y]: [number, number]) => `${(x * W).toFixed(2)},${((1 - y) * H).toFixed(2)}`;
   const line = (points: [number, number][], opacity: number, width: number, stroke: string = t.textPrimary) =>
@@ -80,7 +82,7 @@ export function CurveGraph({ p }: { p: Params }): ReactElement {
     {
       viewBox: `0 0 ${W} ${H}`,
       role: "img",
-      "aria-label": "Tone curve",
+      "aria-label": tr("Tone curve"),
       style: { width: "100%", aspectRatio: `${W} / ${H}`, background: t.surface0, border: `1px solid ${t.border}`, borderRadius: 4 },
     },
     ...guides,

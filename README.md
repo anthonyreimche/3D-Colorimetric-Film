@@ -2,7 +2,7 @@
 
 A Safelight extension that adds **3D Colorimetric Film**, a display transform
 (tone mapper) with all of its sliders, and a panel in Develop to edit it. It
-needs Safelight 3.2.9 or later.
+needs Safelight 3.2.11 or later.
 
 It works in CIE XYZ. Luminance goes through a single-stage tone scale (the
 ACES 2.0 one, set by a peak luminance), then a contrast curve around a pivot
@@ -60,6 +60,10 @@ Auto adjust measures the scene the transform receives, over what the view
 shows, and sets exposure, peak luminance and the pivot from it, then contrast,
 toe and shoulder in the chosen rendering. Exposure, peak and pivot come out
 the same in all three renderings.
+
+## Languages
+
+From 1.1.0, on Safelight 3.2.11 or newer, the panel, the display transform's name and Preferences ▸ 3D Colorimetric Film follow Safelight's language: English, French, German, Simplified Chinese and Traditional Chinese. The translations are in `locales/`, keyed by the English text. Undo's step names stay in English, because they are saved with the edit, and the display targets keep their standard names.
 
 ## Differences from the original module
 
